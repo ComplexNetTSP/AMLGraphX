@@ -1,5 +1,13 @@
 # AMLGraphX 当前进度
 
+## Rust GFP 单笔和单线程优化
+
+- 单笔和单线程批次直接计算特征，避免 Rayon 调度。多线程批次继续使用实例私有线程池。
+- Fan 和 Degree 通过活跃边索引定位目标时间，缩小排序和滑窗扫描范围。账户统计只在选中中位数时复制数据，用线性选择求中位数。
+- 从本地 IBM HI-Small 和 LI-Small 各取 8,192 笔，预热 512 笔后检查 Fan / Degree、账户统计、全部特征及逐笔模式。两套数据的模式计数完全一致，浮点统计在 `rtol=atol=1e-10` 内一致。
+- ARM64 release 的两轮交替测试，每轮取 21 次中位数。逐笔处理 1,536 笔时，HI-Small 从 19.45–19.71 ms 降到 6.93–7.00 ms，LI-Small 从 15.26–19.24 ms 降到 6.95–7.62 ms。四线程全特征批量模式没有观察到稳定提升。
+- Rust 检查、格式检查、Clippy 和 11 项 Rust 测试通过。8 项不依赖 SnapML 的 Python GFP 回归通过。
+
 ## PR #9 temporal experiment review fixes
 
 - Snapshot 和 event-stream predictor 现支持独立的 train/validation/test target mask，

@@ -23,7 +23,6 @@ pub(crate) struct Edge {
 /// One edge incident to a vertex, ordered deterministically by transaction time.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct IncidentEdge {
-    pub(crate) id: EdgeId,
     pub(crate) neighbour: VertexId,
     pub(crate) timestamp: f64,
     pub(crate) sequence: u64,
@@ -170,6 +169,18 @@ impl GraphState {
         (fan, degree)
     }
 
+    /// Look up a retained edge only if it is incident in the requested direction.
+    pub(crate) fn incident_timestamp(
+        &self,
+        edge_id: EdgeId,
+        vertex: VertexId,
+        outgoing: bool,
+    ) -> Option<f64> {
+        let edge = self.edges.get(&edge_id)?;
+        let endpoint = if outgoing { edge.source } else { edge.target };
+        (endpoint == vertex).then_some(edge.timestamp)
+    }
+
     /// Return physical incident edges sorted by timestamp and insertion order.
     pub(crate) fn incident_edges(
         &self,
@@ -191,7 +202,6 @@ impl GraphState {
                 ids.iter().filter_map(|id| {
                     self.edges.get(id).and_then(|edge| {
                         (edge.timestamp >= cutoff).then_some(IncidentEdge {
-                            id: edge.id,
                             neighbour: *neighbour,
                             timestamp: edge.timestamp,
                             sequence: edge.sequence,
@@ -427,6 +437,31 @@ mod tests {
         state.insert(vec![2.0, 2.0, 3.0, 11.0], &config).unwrap();
         assert_eq!(state.edge_count(), 1);
         assert_eq!(state.latest_timestamp(), Some(11.0));
+    }
+
+    #[test]
+    fn fan_prefix_keeps_same_time_groups_and_excludes_window_boundaries() {
+        use crate::tabular::features::engineered_features;
+
+        let mut state = GraphState::default();
+        let mut config = config();
+        config.fan = PatternConfig {
+            enabled: true,
+            time_window: 2.0,
+            bins: vec![2, 3, 4],
+        };
+        state.insert(vec![0.0, 0.0, 9.0, 0.0], &config).unwrap();
+        state.insert(vec![1.0, 1.0, 9.0, 1.0], &config).unwrap();
+
+        let batch_start = state.next_sequence();
+        let target = vec![2.0, 2.0, 9.0, 2.0];
+        state.insert(target.clone(), &config).unwrap();
+        state.insert(vec![3.0, 3.0, 9.0, 2.0], &config).unwrap();
+        state.insert(vec![5.0, 5.0, 9.0, 4.0], &config).unwrap();
+        state.insert(vec![4.0, 4.0, 9.0, 3.0], &config).unwrap();
+
+        let histogram = engineered_features(&state, &target, batch_start, &config).unwrap();
+        assert_eq!(histogram, vec![0.0, 3.0, 0.0, 0.0, 0.0, 0.0]);
     }
 
     #[test]

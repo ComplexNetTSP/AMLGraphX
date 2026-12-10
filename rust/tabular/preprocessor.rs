@@ -108,20 +108,25 @@ impl NativeGraphFeaturePreprocessor {
         batch_start_sequence: u64,
     ) -> Result<Vec<Vec<f64>>, String> {
         let computation = catch_unwind(AssertUnwindSafe(|| {
-            self.pool.install(|| {
-                rows.par_iter()
-                    .map(|row| {
-                        let mut enriched = row.clone();
-                        enriched.extend(engineered_features(
-                            &self.state,
-                            row,
-                            batch_start_sequence,
-                            &self.config,
-                        )?);
-                        Ok(enriched)
-                    })
-                    .collect::<Result<Vec<_>, String>>()
-            })
+            let enrich = |row: &Vec<f64>| {
+                let mut enriched = row.clone();
+                enriched.extend(engineered_features(
+                    &self.state,
+                    row,
+                    batch_start_sequence,
+                    &self.config,
+                )?);
+                Ok(enriched)
+            };
+            if rows.len() <= 1 || self.pool.current_num_threads() == 1 {
+                rows.iter().map(enrich).collect::<Result<Vec<_>, String>>()
+            } else {
+                self.pool.install(|| {
+                    rows.par_iter()
+                        .map(enrich)
+                        .collect::<Result<Vec<_>, String>>()
+                })
+            }
         }));
         computation.map_err(|_| "native graph feature worker panicked".to_owned())?
     }

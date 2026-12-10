@@ -34,7 +34,6 @@ pub(crate) fn engineered_features(
             edge_id,
             source,
             target,
-            latest,
             batch_start_sequence,
             &config.fan,
         );
@@ -46,7 +45,6 @@ pub(crate) fn engineered_features(
             edge_id,
             source,
             target,
-            latest,
             batch_start_sequence,
             &config.degree,
         );
@@ -98,11 +96,9 @@ fn append_fan_features(
     edge_id: u64,
     source: VertexId,
     target: VertexId,
-    latest: f64,
     batch_start_sequence: u64,
     config: &PatternConfig,
 ) {
-    let _ = latest;
     output.extend(prefix_pattern_histogram(
         state,
         edge_id,
@@ -133,11 +129,9 @@ fn append_degree_features(
     edge_id: u64,
     source: VertexId,
     target: VertexId,
-    latest: f64,
     batch_start_sequence: u64,
     config: &PatternConfig,
 ) {
-    let _ = latest;
     output.extend(prefix_pattern_histogram(
         state,
         edge_id,
@@ -178,19 +172,12 @@ fn prefix_pattern_histogram(
     bins: &[usize],
     fan: bool,
 ) -> Vec<f64> {
-    let incident = state.incident_edges(vertex, outgoing, f64::NEG_INFINITY);
     let mut histogram = vec![0.0; bins.len()];
-    if incident.is_empty() {
-        return histogram;
-    }
-
-    let Some(current_timestamp) = incident
-        .iter()
-        .find(|edge| edge.id == edge_id)
-        .map(|edge| edge.timestamp)
-    else {
+    let Some(current_timestamp) = state.incident_timestamp(edge_id, vertex, outgoing) else {
         return histogram;
     };
+    // Older edges cannot contribute at the target timestamp or at any later group.
+    let incident = state.incident_edges(vertex, outgoing, current_timestamp - time_window);
 
     let mut left = 0;
     let mut index = 0;
@@ -198,6 +185,9 @@ fn prefix_pattern_histogram(
     let mut neighbours: HashMap<VertexId, usize> = HashMap::new();
     while index < incident.len() {
         let timestamp = incident[index].timestamp;
+        if timestamp - current_timestamp >= time_window {
+            break;
+        }
         let mut end = index;
         while end < incident.len() && incident[end].timestamp.total_cmp(&timestamp).is_eq() {
             degree += 1;
@@ -220,7 +210,7 @@ fn prefix_pattern_histogram(
             }
             left += 1;
         }
-        if timestamp >= current_timestamp && timestamp - current_timestamp < time_window {
+        if timestamp >= current_timestamp {
             let size = if fan { neighbours.len() } else { degree };
             for _ in incident[index..end]
                 .iter()
@@ -482,7 +472,7 @@ fn append_one_vertex_statistics(
 
     for column in &config.vertex_stats_cols {
         let values = state.incident_values(vertex, outgoing, cutoff, *column);
-        let stats = NumericStatistics::from_values(&values);
+        let stats = NumericStatistics::from_values(&values, &config.vertex_stats_feats);
         append_selected_numeric_statistics(output, &config.vertex_stats_feats, stats);
     }
 }
@@ -538,7 +528,7 @@ struct NumericStatistics {
 }
 
 impl NumericStatistics {
-    fn from_values(values: &[f64]) -> Self {
+    fn from_values(values: &[f64], requested: &[usize]) -> Self {
         if values.is_empty() {
             return Self::zero();
         }
@@ -564,19 +554,34 @@ impl NumericStatistics {
         } else {
             (fourth / count) / variance.powi(2)
         };
-        let mut ordered = values.to_vec();
-        ordered.sort_by(f64::total_cmp);
-        let middle = ordered.len() / 2;
-        let median = if ordered.len() % 2 == 0 {
-            (ordered[middle - 1] + ordered[middle]) / 2.0
+        // Only the median needs the order statistic. The default feature set
+        // requests moments and can avoid copying and sorting the values.
+        let median = if requested.contains(&7) {
+            let mut ordered = values.to_vec();
+            let middle = ordered.len() / 2;
+            let (lower, upper_middle, _) = ordered.select_nth_unstable_by(middle, f64::total_cmp);
+            if values.len() % 2 == 0 {
+                let lower_middle = lower.iter().copied().max_by(f64::total_cmp).unwrap();
+                (lower_middle + *upper_middle) / 2.0
+            } else {
+                *upper_middle
+            }
         } else {
-            ordered[middle]
+            0.0
         };
         Self {
             sum,
             mean,
-            minimum: ordered[0],
-            maximum: ordered[ordered.len() - 1],
+            minimum: if requested.contains(&5) {
+                values.iter().copied().min_by(f64::total_cmp).unwrap()
+            } else {
+                0.0
+            },
+            maximum: if requested.contains(&6) {
+                values.iter().copied().max_by(f64::total_cmp).unwrap()
+            } else {
+                0.0
+            },
             median,
             variance,
             skew,
@@ -645,10 +650,16 @@ mod tests {
 
     #[test]
     fn numeric_statistics_match_population_moments() {
-        let stats = NumericStatistics::from_values(&[1.0, 2.0, 3.0]);
+        let stats = NumericStatistics::from_values(&[1.0, 2.0, 3.0], &[5, 6, 7]);
         assert_eq!(stats.sum, 6.0);
         assert_eq!(stats.mean, 2.0);
         assert_eq!(stats.variance, 2.0 / 3.0);
         assert_eq!(stats.kurtosis, 1.5);
+        assert_eq!(
+            (stats.minimum, stats.median, stats.maximum),
+            (1.0, 2.0, 3.0)
+        );
+        let even = NumericStatistics::from_values(&[7.0, 2.0, 9.0, 3.0], &[7]);
+        assert_eq!(even.median, 5.0);
     }
 }
