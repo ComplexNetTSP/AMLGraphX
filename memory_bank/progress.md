@@ -13,6 +13,7 @@
 - GFP exposes community membership and community statistics over the current retained GraphState snapshot. `funding` weights aggregate directed transaction amounts with the ExSTraQt IBM weighting rule. Batch snapshots include all retained rows, including the current batch.
 - Development-build synthetic measurements at 5,000 nodes and 25,000 edges took 0.150s for LPA, 0.994s for Louvain and 0.908s for Leiden on this machine, one run per method. These numbers include native input conversion and are not production benchmarks.
 - On 100 seeded random directed graphs, Rust Leiden modularity minus reference `leidenalg` quality averaged -0.00281, with largest observed deficit 0.03425; the Rust result was higher in 6 cases. This is a small heuristic comparison, not proof of equivalence.
+- Refinement maintains each group's boundary weight incrementally rather than rescanning all of its members for each candidate. On 3,000 seeded random directed multigraphs, its partitions matched the previous implementation exactly.
 - Remaining: broader Leiden correctness and scaling validation and full-suite validation in an environment with all optional test dependencies.
 
 ## Rust GFP 单笔和单线程优化

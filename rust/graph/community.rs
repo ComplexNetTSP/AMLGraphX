@@ -246,9 +246,19 @@ impl CommunityGraph {
         }
         let mut group_out = outgoing.clone();
         let mut group_in = incoming.clone();
-        let mut members: Vec<Vec<usize>> = (0..n).map(|node| vec![node]).collect();
+        let mut group_size = vec![1usize; n];
+        let mut group_cut: Vec<f64> = (0..n)
+            .map(|node| {
+                self.outgoing[node]
+                    .iter()
+                    .chain(&self.incoming[node])
+                    .filter(|&&(neighbor, _)| neighbor != node && parent[neighbor] == parent[node])
+                    .map(|edge| edge.1)
+                    .sum()
+            })
+            .collect();
         for &node in order {
-            if members[refined[node]].len() != 1 {
+            if group_size[refined[node]] != 1 {
                 continue;
             }
             let mut incident = HashMap::<usize, f64>::new();
@@ -270,23 +280,13 @@ impl CommunityGraph {
             let mut best = refined[node];
             let mut best_gain = 0.0;
             for (group, connection) in candidates {
-                if group == refined[node] || members[group].is_empty() {
+                if group == refined[node] || group_size[group] == 0 {
                     continue;
-                }
-                let mut cut = 0.0;
-                for &member in &members[group] {
-                    for &(neighbor, weight) in
-                        self.outgoing[member].iter().chain(&self.incoming[member])
-                    {
-                        if parent[neighbor] == parent[node] && refined[neighbor] != group {
-                            cut += weight;
-                        }
-                    }
                 }
                 let group_expected = (group_out[group] / total)
                     * (parent_in[parent[node]] - group_in[group])
                     + (group_in[group] / total) * (parent_out[parent[node]] - group_out[group]);
-                if cut + 1e-12 * total < group_expected {
+                if group_cut[group] + 1e-12 * total < group_expected {
                     continue;
                 }
                 let gain = connection
@@ -299,9 +299,16 @@ impl CommunityGraph {
             }
             let old = refined[node];
             if best != old {
+                let connection: f64 = self.outgoing[node]
+                    .iter()
+                    .chain(&self.incoming[node])
+                    .filter(|&&(neighbor, _)| neighbor != node && refined[neighbor] == best)
+                    .map(|edge| edge.1)
+                    .sum();
+                group_cut[best] += group_cut[old] - 2.0 * connection;
                 refined[node] = best;
-                members[old].clear();
-                members[best].push(node);
+                group_size[old] = 0;
+                group_size[best] += 1;
                 group_out[best] += outgoing[node];
                 group_in[best] += incoming[node];
             }
@@ -506,6 +513,26 @@ mod tests {
         assert_eq!(refined[0], refined[1]);
         assert_eq!(refined[2], refined[3]);
         assert_ne!(refined[1], refined[2]);
+    }
+
+    #[test]
+    fn refinement_updates_boundary_after_repeated_merges() {
+        let graph = CommunityGraph::new(
+            5,
+            &[
+                (0, 1, 5.0),
+                (1, 0, 4.0),
+                (0, 2, 5.0),
+                (2, 0, 4.0),
+                (0, 3, 5.0),
+                (3, 0, 4.0),
+                (4, 4, 100.0),
+            ],
+        )
+        .unwrap();
+        let labels = graph.refine_partition(&[0, 0, 0, 0, 4]);
+        assert!(labels[..4].iter().all(|&label| label == labels[0]));
+        assert_ne!(labels[0], labels[4]);
     }
 
     #[test]
