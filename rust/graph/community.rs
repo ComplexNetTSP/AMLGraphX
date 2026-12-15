@@ -190,7 +190,8 @@ impl CommunityGraph {
                 })
                 .collect();
             if count == graph.outgoing.len() {
-                return original.iter().map(|&node| parent[node]).collect();
+                let labels: Vec<_> = original.iter().map(|&node| parent[node]).collect();
+                return self.split_disconnected(&labels);
             }
             let mut next_parent = vec![0; count];
             for node in 0..parent.len() {
@@ -211,6 +212,31 @@ impl CommunityGraph {
             graph = graph.aggregate(&refined, count);
             parent = next_parent;
         }
+    }
+
+    /// Split each label into weakly connected components on positive-weight edges.
+    fn split_disconnected(&self, labels: &[usize]) -> Vec<usize> {
+        let mut components = vec![usize::MAX; labels.len()];
+        let mut stack = Vec::new();
+        for root in 0..labels.len() {
+            if components[root] != usize::MAX {
+                continue;
+            }
+            components[root] = root;
+            stack.push(root);
+            while let Some(node) = stack.pop() {
+                for &(neighbor, weight) in self.outgoing[node].iter().chain(&self.incoming[node]) {
+                    if weight > 0.0
+                        && labels[neighbor] == labels[root]
+                        && components[neighbor] == usize::MAX
+                    {
+                        components[neighbor] = root;
+                        stack.push(neighbor);
+                    }
+                }
+            }
+        }
+        components
     }
 
     /// Refine a partition by merging singleton nodes within each parent.
@@ -493,6 +519,25 @@ mod tests {
         assert_ne!(labels[0], labels[2]);
         assert_ne!(labels[4], labels[0]);
         assert_ne!(labels[4], labels[2]);
+    }
+
+    #[test]
+    fn leiden_splits_disconnected_parent_at_termination() {
+        let graph = CommunityGraph::new(
+            7,
+            &[
+                (0, 0, 96.0),
+                (0, 1, 96.0),
+                (1, 0, 96.0),
+                (4, 0, 29.0),
+                (5, 1, 69.0),
+                (6, 0, 96.0),
+            ],
+        )
+        .unwrap();
+        let labels = graph.leiden(42);
+        assert_ne!(labels[4], labels[6]);
+        assert_eq!(labels[0], labels[1]);
     }
 
     #[test]

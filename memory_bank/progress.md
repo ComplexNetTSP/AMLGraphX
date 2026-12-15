@@ -9,6 +9,8 @@
 
 ## Rust account community detection
 
+- PR #10 fixes: Leiden splits disconnected final groups over positive-weight edges on the original graph. Community amount totals cast to Float64 before aggregation to avoid integer overflow. Both review cases have regression tests.
+
 - Added Rust directed weighted LPA, Louvain, and Leiden kernels and Python account-graph wrappers. Leiden uses seeded shuffled traversal and greedy refinement; exact partition parity with other implementations is not guaranteed.
 - GFP exposes community membership and community statistics over the current retained GraphState snapshot. `funding` weights aggregate directed transaction amounts with the ExSTraQt IBM weighting rule. Batch snapshots include all retained rows, including the current batch.
 - Development-build synthetic measurements at 5,000 nodes and 25,000 edges took 0.150s for LPA, 0.994s for Louvain and 0.908s for Leiden on this machine, one run per method. These numbers include native input conversion and are not production benchmarks.

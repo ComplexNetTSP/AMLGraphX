@@ -76,6 +76,23 @@ def test_features_and_mapping():
     assert edges["source_num_accounts"].to_list() == [2] * 5
 
 
+def test_community_amount_totals_do_not_overflow_uint32():
+    data = (
+        transactions()
+        .head(2)
+        .with_columns(pl.lit(3_000_000_000, dtype=pl.UInt32).alias("amount"))
+    )
+    graph = build_time_aware_account_graph(data)
+    membership = graph.nodes.select("node_id").with_columns(
+        pl.lit(0).alias("community_id")
+    )
+    features = community_features(graph, membership, amount_column="amount")
+    assert features.select("out_amount_max", "in_amount_max").row(0) == (
+        6_000_000_000,
+        6_000_000_000,
+    )
+
+
 def test_invalid_weights():
     with pytest.raises(ValueError, match="positive"):
         funding_edge_weights(

@@ -234,7 +234,7 @@ def community_features(
         internal.group_by("source")
         .agg(
             pl.col("target").n_unique().alias("out_degree"),
-            pl.col(amount_column).sum().alias("out_amount"),
+            pl.col(amount_column).cast(pl.Float64).sum().alias("out_amount"),
         )
         .rename({"source": "node_id"})
     )
@@ -242,7 +242,7 @@ def community_features(
         internal.group_by("target")
         .agg(
             pl.col("source").n_unique().alias("in_degree"),
-            pl.col(amount_column).sum().alias("in_amount"),
+            pl.col(amount_column).cast(pl.Float64).sum().alias("in_amount"),
         )
         .rename({"target": "node_id"})
     )
