@@ -38,7 +38,6 @@ def main(*, cache_dir: Path | None = None) -> None:
     """Load IBM HI-Small and inspect its supported graph representations."""
     # ``load_dataset`` downloads and prepares the adapter; the transaction
     # table itself remains lazy until a graph builder needs to materialize it.
-    # ``load_dataset`` 会下载并准备 adapter；交易表在 builder 需要时才物化。
     dataset = load_dataset("ibm-aml", variant="hi-small", cache_dir=cache_dir)
     transactions = dataset.transactions().limit(MAX_TRANSACTIONS)
 
@@ -46,7 +45,6 @@ def main(*, cache_dir: Path | None = None) -> None:
     print(transactions.collect_schema())
 
     # Mode 1: one time-aware static graph with transactions as nodes.
-    # 模式 1：一张时间感知静态图，交易本身是节点。
     static_graph = prepare_graph(
         transactions,
         node_type="transaction",
@@ -60,7 +58,6 @@ def main(*, cache_dir: Path | None = None) -> None:
 
     # Keep the complete graph and create chronological node masks. This is a
     # transductive temporal protocol: masks control labels/loss, not edges.
-    # 保留完整图并创建时间节点 mask；mask 控制标签/loss，而不是删除边。
     timestamp_start = static_graph.nodes["timestamp"].min()
     timestamp_end = static_graph.nodes["timestamp"].max()
     time_span = timestamp_end - timestamp_start

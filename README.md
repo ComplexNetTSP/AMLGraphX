@@ -31,6 +31,12 @@ Histogram bins use their configured values as lower bounds. For example, `bins=[
 
 `transform()` inserts the entire batch before computing features, so some features can use later transactions from that batch. `transform_causal()` inserts and scores one transaction at a time, using the current transaction and retained history. It requires strictly increasing timestamps, with the first timestamp later than the retained history. Use `fit()` to preload transactions observed before the scoring period.
 
+### Community features
+
+The retained GFP graph can be analyzed with Rust implementations of weighted LPA, directed Louvain, and directed Leiden without igraph. Call `gfp.community_membership(method="leiden", weighting="funding")` to obtain account labels, or `gfp.community_features(method="leiden", weighting="funding")` to obtain account and transaction DataFrames. The default amount column is index 4. Funding weights aggregate transactions by directed account pair using the ExSTraQt IBM weighting rule; `weighting="amount"` instead uses individual transactions. LPA considers both directions; Louvain and Leiden optimize directed modularity. Leiden uses seeded traversal and greedy refinement, so its partition need not match other implementations.
+
+Community features describe the entire currently retained graph, including the most recently inserted batch. Compute a snapshot before inserting future transactions when evaluating past-only predictions. Account IDs in the feature DataFrames are hexadecimal representations of the native floating-point IDs. See the [account community example](examples/account_communities.py) for batch construction and feature mapping.
+
 ### Features for graph models
 
 Use `GraphFeatureSpec` to select numeric input columns such as amount. Transaction attributes become edge features in an account graph, event messages in an account event stream, and node features in a transaction graph. Transaction graph edges can also carry `time_delta`, the elapsed time between the earlier and later transfers.

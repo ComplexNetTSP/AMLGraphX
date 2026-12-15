@@ -1,5 +1,20 @@
 # AMLGraphX 当前进度
 
+## 有向账户社区和累计时间切分
+
+- 新增按时间排序、按行数比例切分交易的 `split_transactions_by_time`，分别返回目标和累计上下文。该批量协议允许同一区间的较晚交易参与上下文，不是逐笔因果协议，同时间戳可能跨切分。
+- 新增账户有向边聚合、ExSTraQt IBM 权重、可选 Leiden 社区划分，以及社区内部交易的账户角色、度数、金额和时间范围统计。提供账户和交易双方的社区特征关联。
+- Leiden、Louvain、LPA 由内部 Rust 实现，移除 igraph 和 leidenalg 运行依赖。节点身份和货币归一化由调用方定义，示例使用合成数据。
+- 新增确定性测试覆盖累计上下文、方向、权重、社区及特征映射。Leiden 社区编号仅在单次运行中有效。
+
+## Rust account community detection
+
+- Added Rust directed weighted LPA, Louvain, and Leiden kernels and Python account-graph wrappers. Leiden uses seeded shuffled traversal and greedy refinement; exact partition parity with other implementations is not guaranteed.
+- GFP exposes community membership and community statistics over the current retained GraphState snapshot. `funding` weights aggregate directed transaction amounts with the ExSTraQt IBM weighting rule. Batch snapshots include all retained rows, including the current batch.
+- Development-build synthetic measurements at 5,000 nodes and 25,000 edges took 0.150s for LPA, 0.994s for Louvain and 0.908s for Leiden on this machine, one run per method. These numbers include native input conversion and are not production benchmarks.
+- On 100 seeded random directed graphs, Rust Leiden modularity minus reference `leidenalg` quality averaged -0.00281, with largest observed deficit 0.03425; the Rust result was higher in 6 cases. This is a small heuristic comparison, not proof of equivalence.
+- Remaining: broader Leiden correctness and scaling validation and full-suite validation in an environment with all optional test dependencies.
+
 ## Rust GFP 单笔和单线程优化
 
 - 单笔和单线程批次直接计算特征，避免 Rayon 调度。多线程批次继续使用实例私有线程池。

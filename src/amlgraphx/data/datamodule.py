@@ -70,8 +70,7 @@ type TransactionTable = pl.DataFrame | pl.LazyFrame
 
 # English: This module currently samples transaction-node graphs. Account-node
 # snapshots will need a different temporal edge-to-node construction path.
-# 中文：当前模块采样“交易为节点”的图；账户为节点的 snapshot 需要另一条
-# 基于交易边时间的构建路径，不能简单复用这里的节点时间筛选。
+# a separate construction path based on transaction edge timestamps.
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,7 +230,7 @@ def split_transaction_graph(
     _validate_graph(graph)
 
     # A Polars expression is reusable in several filters; it is evaluated only
-    # when ``filter`` runs. / Polars 表达式可以复用，交给 ``filter`` 时才执行。
+    # when ``filter`` runs.
     timestamp = pl.col("timestamp")
     train_nodes = graph.nodes.filter(timestamp < train_end)
     validation_nodes = graph.nodes.filter(
@@ -633,11 +632,9 @@ def _induced_graph(
     """
     if nodes.is_empty():
         # ``head(0)`` preserves the edge schema while returning zero rows.
-        # ``head(0)`` 保留边表 schema，但返回 0 行，方便处理空窗口。
         return TransactionGraph(nodes=nodes, edges=graph.edges.head(0))
 
     # These one-column tables are membership sets for the two endpoint IDs.
-    # 这两张单列表就是 source/target 端点 ID 的成员集合。
     source_ids = nodes.select(pl.col("transaction_id").alias("source_transaction_id"))
     target_ids = nodes.select(pl.col("transaction_id").alias("target_transaction_id"))
     edges = graph.edges.join(

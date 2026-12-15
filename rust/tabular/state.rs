@@ -248,6 +248,15 @@ impl GraphState {
         self.edges.len()
     }
 
+    /// Return retained transactions in insertion order for graph snapshots.
+    ///
+    /// The edge map is authoritative even when an expired ID is reused.
+    pub(crate) fn active_edges(&self) -> Vec<&Edge> {
+        let mut edges: Vec<_> = self.edges.values().collect();
+        edges.sort_unstable_by_key(|edge| edge.sequence);
+        edges
+    }
+
     /// Return the insertion sequence assigned to the next batch edge.
     pub(crate) fn next_sequence(&self) -> u64 {
         self.next_sequence
@@ -437,6 +446,22 @@ mod tests {
         state.insert(vec![2.0, 2.0, 3.0, 11.0], &config).unwrap();
         assert_eq!(state.edge_count(), 1);
         assert_eq!(state.latest_timestamp(), Some(11.0));
+    }
+
+    #[test]
+    fn active_snapshot_excludes_expired_edges_and_orders_reused_ids() {
+        let mut state = GraphState::default();
+        let config = config();
+        state.insert(vec![1.0, 1.0, 2.0, 1.0], &config).unwrap();
+        state.insert(vec![2.0, 2.0, 3.0, 5.0], &config).unwrap();
+        state.insert(vec![3.0, 3.0, 4.0, 11.0], &config).unwrap();
+        state.insert(vec![1.0, 4.0, 5.0, 12.0], &config).unwrap();
+        let ids: Vec<_> = state
+            .active_edges()
+            .iter()
+            .map(|edge| edge.values[0])
+            .collect();
+        assert_eq!(ids, vec![2.0, 3.0, 1.0]);
     }
 
     #[test]

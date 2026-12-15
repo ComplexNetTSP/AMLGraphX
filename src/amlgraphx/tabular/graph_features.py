@@ -156,6 +156,101 @@ class GraphFeaturePreprocessor:
         """Return the number of transactions currently retained in memory."""
         return int(self._native.active_edge_count())
 
+    def community_membership(
+        self,
+        *,
+        method: str,
+        weight_column: int = 4,
+        max_iterations: int = 100,
+        seed: int = 42,
+        weighting: str = "amount",
+    ) -> list[tuple[float, int]]:
+        """Detect communities in the retained graph without changing state.
+
+        The selected raw column supplies nonnegative amounts. ``funding``
+        aggregates directed account pairs and uses ExSTraQt IBM weights.
+        ``amount`` keeps each retained transaction as a weighted edge.
+        The snapshot includes all currently retained events, including the whole
+        most recent batch. Run before future inserts for past-only analysis.
+
+        ``method`` is ``lpa``, ``louvain``, or ``leiden``. LPA considers both
+        directions and uses ``max_iterations``. Leiden uses ``seed`` for node
+        visitation; Louvain is deterministic for a fixed insertion order.
+        Returns account IDs as floats paired with integer community labels.
+        """
+        return self._native.community_membership(
+            method, weight_column, max_iterations, seed, weighting
+        )
+
+    def active_transactions(self) -> list[list[float]]:
+        """Copy currently retained transaction rows in insertion order.
+
+        Rows reflect the graph's configured time and capacity retention. A
+        snapshot after a batch includes every retained event in that batch;
+        call this before inserting future events for past-only analysis.
+        Batches may have different widths, so rows remain individual lists.
+        """
+        return self._native.active_transactions()
+
+    def community_features(
+        self,
+        *,
+        method: str,
+        weight_column: int = 4,
+        weighting: str = "amount",
+        seed: int = 42,
+        max_iterations: int = 100,
+    ):
+        """Return account and transaction community features for active state.
+
+        Numeric timestamps retain their original units. IDs are represented as
+        hexadecimal float strings to preserve the native graph's bit identity.
+        Returned features describe the entire retained snapshot, including all
+        events of the most recently inserted batch.
+
+        Returns:
+            A pair of Polars DataFrames containing account community features
+            and retained transactions with source/target community features.
+        """
+        import polars as pl
+
+        from amlgraphx.graph import AccountGraph, attach_community_features
+        from amlgraphx.graph import community_features as extract_features
+
+        rows = self.active_transactions()
+        membership = self.community_membership(
+            method=method,
+            weight_column=weight_column,
+            weighting=weighting,
+            seed=seed,
+            max_iterations=max_iterations,
+        )
+        ids = [node.hex() for node, _ in membership]
+        nodes = pl.DataFrame({"node_id": ids}, schema={"node_id": pl.String})
+        edges = pl.DataFrame(
+            {
+                "edge_id": [row[0] for row in rows],
+                "source": [row[1].hex() for row in rows],
+                "target": [row[2].hex() for row in rows],
+                "timestamp": [row[3] for row in rows],
+                "amount": [row[weight_column] for row in rows],
+            },
+            schema={
+                "edge_id": pl.Float64,
+                "source": pl.String,
+                "target": pl.String,
+                "timestamp": pl.Float64,
+                "amount": pl.Float64,
+            },
+        )
+        graph = AccountGraph(nodes=nodes, edges=edges)
+        mapping = pl.DataFrame(
+            {"node_id": ids, "community_id": [label for _, label in membership]},
+            schema={"node_id": pl.String, "community_id": pl.Int64},
+        )
+        features = extract_features(graph, mapping, amount_column="amount")
+        return attach_community_features(graph, mapping, features)
+
 
 def _as_feature_matrix(features: ArrayLike) -> NDArray[np.float64]:
     """Validate and normalize a two-dimensional numerical transaction matrix."""

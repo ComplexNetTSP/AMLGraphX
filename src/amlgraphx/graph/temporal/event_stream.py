@@ -5,8 +5,6 @@ transaction is one directed event. The event table keeps all transaction
 columns, so amount and any private dataset features remain available without
 forcing an early tensor encoding.
 
-账户为节点时，一笔原始交易天然就是一个连续时间事件。事件表保留所有交易列，
-因此金额和私有数据字段不会在转换成模型输入前丢失。
 """
 
 from __future__ import annotations
