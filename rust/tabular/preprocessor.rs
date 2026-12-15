@@ -1,5 +1,6 @@
 //! PyO3 bridge for the private, thread-safe tabular graph feature engine.
 
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use numpy::{PyArray2, PyReadonlyArray2, ndarray::Array2};
@@ -10,6 +11,7 @@ use pyo3::{
 use rayon::{ThreadPool, ThreadPoolBuilder, prelude::*};
 
 use super::{config::Config, features::engineered_features, state::GraphState};
+use crate::graph::community::CommunityGraph;
 
 /// Stateful native backend used by `amlgraphx.tabular.GraphFeaturePreprocessor`.
 ///
@@ -93,6 +95,111 @@ impl NativeGraphFeaturePreprocessor {
     /// Return the active dynamic-graph edge count for diagnostics and tests.
     fn active_edge_count(&self) -> usize {
         self.state.edge_count()
+    }
+
+    /// Snapshot retained raw transaction rows in insertion order.
+    fn active_transactions(&self) -> Vec<Vec<f64>> {
+        self.state
+            .active_edges()
+            .into_iter()
+            .map(|edge| edge.values.clone())
+            .collect()
+    }
+
+    /// Detect communities on a snapshot of currently retained transactions.
+    #[pyo3(signature = (method, weight_column, max_iterations, seed=42, weighting="amount"))]
+    fn community_membership(
+        &self,
+        py: Python<'_>,
+        method: &str,
+        weight_column: usize,
+        max_iterations: usize,
+        seed: u64,
+        weighting: &str,
+    ) -> PyResult<Vec<(f64, usize)>> {
+        if !matches!(method, "lpa" | "louvain" | "leiden") {
+            return Err(PyValueError::new_err(
+                "method must be lpa, louvain or leiden",
+            ));
+        }
+        if weight_column < 4 {
+            return Err(PyValueError::new_err(
+                "weight_column must be an input feature column >= 4",
+            ));
+        }
+        if max_iterations == 0 {
+            return Err(PyValueError::new_err("max_iterations must be positive"));
+        }
+        if !matches!(weighting, "amount" | "funding") {
+            return Err(PyValueError::new_err("weighting must be amount or funding"));
+        }
+        let mut ids = Vec::new();
+        let mut index = HashMap::new();
+        let mut edges = Vec::new();
+        for edge in self.state.active_edges() {
+            let weight = *edge.values.get(weight_column).ok_or_else(|| {
+                PyValueError::new_err("weight_column is missing from a retained transaction")
+            })?;
+            if !weight.is_finite() || weight < 0.0 {
+                return Err(PyValueError::new_err(
+                    "weights must be finite and nonnegative",
+                ));
+            }
+            let source = *index.entry(edge.source).or_insert_with(|| {
+                ids.push(edge.values[1]);
+                ids.len() - 1
+            });
+            let target = *index.entry(edge.target).or_insert_with(|| {
+                ids.push(edge.values[2]);
+                ids.len() - 1
+            });
+            edges.push((source, target, weight));
+        }
+        if weighting == "funding" && !edges.is_empty() {
+            let mut aggregated = HashMap::<(usize, usize), f64>::new();
+            for &(source, target, amount) in &edges {
+                *aggregated.entry((source, target)).or_default() += amount;
+            }
+            let mut source_totals = vec![0.0; ids.len()];
+            let mut target_totals = vec![0.0; ids.len()];
+            let mut pairs: Vec<_> = aggregated.into_iter().collect();
+            pairs.sort_unstable_by_key(|(pair, _)| *pair);
+            for &((source, target), amount) in &pairs {
+                if !amount.is_finite() || amount <= 0.0 {
+                    return Err(PyValueError::new_err(
+                        "aggregated amounts must be finite and positive",
+                    ));
+                }
+                source_totals[source] += amount;
+                target_totals[target] += amount;
+            }
+            if source_totals
+                .iter()
+                .chain(&target_totals)
+                .any(|value| !value.is_finite())
+            {
+                return Err(PyValueError::new_err("aggregated amount totals overflowed"));
+            }
+            let mut max_ratio: f64 = 0.0;
+            for &((source, target), amount) in &pairs {
+                let ratio = amount / source_totals[source] + amount / target_totals[target];
+                max_ratio = max_ratio.max(ratio);
+            }
+            edges = pairs
+                .into_iter()
+                .map(|((source, target), amount)| {
+                    let ratio = amount / source_totals[source] + amount / target_totals[target];
+                    (source, target, amount * (ratio / max_ratio))
+                })
+                .collect();
+        }
+        let graph = CommunityGraph::new(ids.len(), &edges).map_err(PyValueError::new_err)?;
+        let labels = py.allow_threads(|| match method {
+            "lpa" => graph.label_propagation(max_iterations),
+            "leiden" => graph.leiden(seed),
+            _ => graph.louvain(),
+        });
+        Ok(ids.into_iter().zip(labels).collect())
     }
 
     /// Return the newest retained event time for strict causal validation.

@@ -56,7 +56,6 @@ from amlgraphx._native._core import temporal_edge_indices as _temporal_edge_indi
 type TransactionTable = pl.DataFrame | pl.LazyFrame
 
 # English: Accept eager and lazy Polars tables at the public boundary.
-# 中文：公共 API 同时接受已经计算的 DataFrame 和延迟执行的 LazyFrame。
 
 _SOURCE_ALIASES = (
     "source",
@@ -105,7 +104,7 @@ _ROW_INDEX = "__amlgraphx_row_index"
 _TIMESTAMP_NS = "__amlgraphx_timestamp_ns"
 
 # These names are temporary implementation columns and must not collide with
-# user data. / 下面两个名称是内部临时列，不能与用户输入数据重名。
+# user data.
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,7 +223,6 @@ class AccountGraph:
             TypeError: If the input is not a Polars table.
         """
         # Normalize the two endpoint columns before building either table.
-        # 先统一两端账户字段，再构建 edges 和 nodes。
         frame, source, target = _prepare_transactions(
             transactions,
             source_column=source_column,
@@ -377,7 +375,6 @@ class TransactionGraph:
 
         # ``parse_timestamp=True`` adds the canonical timestamp used by both
         # node filtering and temporal edge construction.
-        # ``parse_timestamp=True`` 会生成统一 timestamp，供节点筛选和建边使用。
         frame, source, target = _prepare_transactions(
             transactions,
             source_column=source_column,
@@ -397,7 +394,6 @@ class TransactionGraph:
             )
         # Invalid timestamps cannot participate in a temporal graph. ``filter``
         # keeps only rows whose expression evaluates to true.
-        # 无法解析时间的行不能参与时间图；``filter`` 只保留表达式为真的行。
         frame = frame.filter(pl.col("timestamp").is_not_null())
 
         node_columns = [
@@ -407,14 +403,12 @@ class TransactionGraph:
         ]
         # ``select`` materializes the transaction rows as graph nodes while
         # excluding temporary computation columns.
-        # ``select`` 把交易行变成图节点，并排除内部计算列。
         nodes = frame.select(node_columns)
         ordered = frame.with_columns(
             _timestamp_nanoseconds(frame).alias(_TIMESTAMP_NS)
         ).sort([_TIMESTAMP_NS, _ROW_INDEX])
         # ``with_columns`` adds the numeric timestamp used for sorting; the
         # original row index breaks ties deterministically.
-        # ``with_columns`` 增加用于排序的数值时间戳；原始行号用于稳定处理同一时间。
         delta_ns = _timedelta_to_nanoseconds(delta)
 
         # One local categorical namespace gives both endpoint columns matching
@@ -610,8 +604,7 @@ def _account_graph_from_prepared(
 ) -> AccountGraph:
     """Materialize account nodes and transaction edges from prepared rows."""
     # Keep every transaction column as an edge attribute. Only the temporary
-    # row index is implementation detail. / 每个交易字段都是潜在 edge feature；
-    # 只有内部行号不属于公开输出。
+    # row index is implementation detail.
     edge_columns = [column for column in frame.columns if column != _ROW_INDEX]
     edges = frame.select(edge_columns)
     nodes = (
@@ -693,7 +686,7 @@ def _prepare_transactions(
         raise ValueError(f"Input column {_ROW_INDEX!r} is reserved")
 
     # ``with_row_index`` adds a deterministic integer column without changing
-    # the original row order. / ``with_row_index`` 增加稳定行号且不改变原顺序。
+    # the original row order.
     frame = frame.with_row_index(_ROW_INDEX)
     id_column = _resolve_optional_column(
         frame.columns,
@@ -701,7 +694,7 @@ def _prepare_transactions(
         _TRANSACTION_ID_ALIASES,
     )
     # Cast first, then trim. Casting makes numeric account IDs usable as string
-    # graph keys as well. / 先转字符串再清理，保证数字账户也能作为图键。
+    # graph keys as well.
     frame = frame.with_columns(
         _make_transaction_ids(frame, id_column).alias("transaction_id")
     )
@@ -953,7 +946,6 @@ def _timestamp_expression(frame: pl.DataFrame, column: str) -> pl.Expr:
         if date_column is not None and date_column != column:
             # ``str.replace`` removes a time suffix from a date-like string;
             # the regex keeps only the part before ``T`` or a space.
-            # ``str.replace`` 去掉日期字符串中的时间后缀，只保留 T 或空格前部分。
             date_only = pl.col(date_column).cast(pl.String).str.replace(r"[T ].*$", "")
             return pl.coalesce(
                 parsed_timestamp,
@@ -1019,7 +1011,7 @@ def _parse_datetime_strings(expression: pl.Expr) -> pl.Expr:
         ``Datetime`` 列；所有格式都无法匹配的行变为 null。
     """
     normalized = expression.str.replace("T", " ")
-    # pl coalesce 从左到右选方案 选到不是null为止
+    # Coalesce chooses the first non-null value from left to right.
     return pl.coalesce(
         normalized.str.to_datetime(
             format="%Y-%m-%d %H:%M:%S%.f",

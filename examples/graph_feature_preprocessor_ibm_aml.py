@@ -45,7 +45,6 @@ def load_gfp_matrix(dataset: IBMAML, limit: int) -> np.ndarray:
         )
 
     # Give every account one stable integer ID across both source and target columns.
-    # 为来源和去向账户建立同一份稳定的整数 ID 映射。
     accounts = (
         pl.concat(
             [
@@ -66,7 +65,6 @@ def load_gfp_matrix(dataset: IBMAML, limit: int) -> np.ndarray:
     )
 
     # Column 4 is amount, so it is the value used by vertex statistics below.
-    # 第 4 列是金额，下面的账户统计会使用它。
     return encoded.select(
         pl.col("edge_id").cast(pl.Float64),
         pl.col("source_id").cast(pl.Float64),
@@ -78,7 +76,6 @@ def load_gfp_matrix(dataset: IBMAML, limit: int) -> np.ndarray:
 
 def main() -> None:
     # download() is explicit; transactions() then lazily loads the canonical schema.
-    # download() 显式下载数据；transactions() 随后惰性读取统一交易 schema。
     dataset = IBMAML("hi-small")
     print(f"Dataset directory / 数据目录: {dataset.download()}")
     features = load_gfp_matrix(dataset, MAX_TRANSACTIONS)
@@ -90,7 +87,7 @@ def main() -> None:
             "num_threads": min(12, cpu_count() or 1),
             "time_window": one_day,
             "vertex_stats": True,
-            "vertex_stats_cols": [4],  # amount / 金额
+            "vertex_stats_cols": [4],  # amount
             "fan": False,
             "degree": False,
             "scatter-gather": True,
@@ -105,14 +102,12 @@ def main() -> None:
     )
 
     # fit() loads history without producing features; it is the streaming warm-up.
-    # fit() 只载入历史交易而不输出特征，用作流式处理的预热阶段。
     gfp.fit(features[:WARMUP_TRANSACTIONS])
 
     enriched_batches = []
     for batch in batched(features[WARMUP_TRANSACTIONS:], BATCH_SIZE):
         batch_array = np.asarray(batch, dtype=np.float64)
         # transform() follows GFP/SnapML batch semantics and uses the Rust Rayon pool.
-        # transform() 使用 GFP/SnapML 的 batch 语义，并调用 Rust Rayon 线程池。
         enriched_batches.append(gfp.transform(batch_array))
     enriched = np.vstack(enriched_batches)
 
@@ -122,8 +117,6 @@ def main() -> None:
     # For strict event-by-event causal evaluation, replace a batch call above with
     # gfp.transform_causal(batch_array). It is intentionally slower but excludes
     # visibility of later rows in the same batch.
-    # 如需严格逐事件因果评估，将上面的 batch 调用替换为 transform_causal；它会更慢，
-    # 但不会让同一 batch 中较早交易看到后来的交易。
 
 
 if __name__ == "__main__":

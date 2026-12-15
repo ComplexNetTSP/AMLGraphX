@@ -53,7 +53,7 @@ import polars as pl
 _ROW_INDEX = "__amlgraphx_schema_row"
 
 # Temporary row number used to generate deterministic IDs when the source data
-# has no usable transaction ID. / 当原始数据没有可用交易 ID 时，用临时行号生成稳定 ID。
+# has no usable transaction ID.
 
 _ALIASES: dict[str, tuple[str, ...]] = {
     "source": (
@@ -160,13 +160,9 @@ def normalize_transactions(
 
     # ``collect_schema`` inspects column names without collecting all rows.
     # ``with_row_index`` adds a temporary stable row number to the lazy plan.
-    # ``collect_schema`` 只读取 schema，不物化全部数据；``with_row_index`` 在
-    # 延迟计划中增加稳定的临时行号。
     frame = frame.with_row_index(_ROW_INDEX)
     # Each item is a Polars expression. ``with_columns`` evaluates the list in
     # one plan step and keeps the original raw columns.
-    # 每一项都是 Polars 表达式；``with_columns`` 在一个计划步骤中计算它们，
-    # 同时保留原始列。
     expressions = [
         pl.col(source).cast(pl.String).str.strip_chars().alias("source"),
         pl.col(target).cast(pl.String).str.strip_chars().alias("target"),
@@ -183,7 +179,7 @@ def normalize_transactions(
         if column is not None:
             expressions.append(pl.col(column).alias(canonical))
     # ``drop`` removes only the implementation column before the lazy frame is
-    # returned to the caller. / 返回前用 ``drop`` 删除唯一的内部实现列。
+    # returned to the caller.
     return frame.with_columns(expressions).drop(_ROW_INDEX)
 
 
@@ -288,7 +284,6 @@ def _timestamp_expression(
     time = _resolve_column(columns, None, ("time",))
     if date is not None and time is not None:
         # Keep only the date portion before combining it with time.
-        # 拼接前先保留 date 字符串中 T 或空格之前的日期部分。
         date_text = pl.col(date).cast(pl.String).str.replace(r"[T ].*$", "")
         time_text = pl.col(time).cast(pl.String)
         combined = pl.concat_str([date_text, time_text], separator=" ")
