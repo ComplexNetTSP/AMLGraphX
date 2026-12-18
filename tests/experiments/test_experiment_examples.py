@@ -1,20 +1,18 @@
 """Regression tests for the lightweight temporal experiment examples."""
 
 from pathlib import Path
-from runpy import run_path
 
 import pytest
 import torch
 from torch_geometric.data import Data, TemporalData
 
-_EXAMPLES = Path(__file__).parents[1] / "examples"
-JODIEStyleRiskModel = run_path(_EXAMPLES / "ibm_jodie_experiment.py")[
-    "JODIEStyleRiskModel"
-]
-TGNStyleRiskModel = run_path(_EXAMPLES / "ibm_tgn_experiment.py")["TGNStyleRiskModel"]
-window_loader = run_path(_EXAMPLES / "ibm_transaction_static_experiment.py")[
-    "window_loader"
-]
+with pytest.MonkeyPatch.context() as paths:
+    paths.syspath_prepend(str(Path(__file__).resolve().parents[2]))
+    from examples.ibm_event_stream_experiment import (
+        JODIEStyleRiskModel,
+        TGNStyleRiskModel,
+    )
+    from examples.ibm_transaction_static_experiment import window_loader
 
 
 def test_window_loader_clips_targets_to_exact_split_boundaries() -> None:

@@ -1,21 +1,9 @@
-"""Evaluate XGBoost on chronological IBM AML transactions enriched by GFP.
-
-Run / 运行：
-    uv run python examples/ibm_hi_small_gfp_xgboost.py
-
-The example keeps a tabular transaction representation: GraphFeaturePreprocessor
-(GFP) derives graph features, then XGBoost ranks later transactions by laundering
-risk. It uses a temporary Hugging Face cache and extraction directory; all
-downloaded IBM HI-Small data is deleted when the process leaves the context.
-
-For a strict event-by-event causal protocol, replace the batch calls to
-``transform`` with ``transform_causal`` after defining an explicit policy for
-equal timestamps. The batch mode below is SnapML-compatible but allows rows in
-the same batch to see one another's graph state.
-"""
+"""Extract GFP features, inspect communities, or train XGBoost on IBM HI-Small."""
 
 from __future__ import annotations
 
+import argparse
+from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -23,19 +11,7 @@ import numpy as np
 import polars as pl
 import torch
 
-from amlgraphx.baselines import XGBoostBaseline
 from amlgraphx.datasets import IBMAML
-from amlgraphx.evaluation import (
-    F1,
-    AveragePrecision,
-    F1AtK,
-    LiftAtK,
-    Precision,
-    PrecisionAtK,
-    Recall,
-    RecallAtK,
-    RocAuc,
-)
 from amlgraphx.tabular import GraphFeaturePreprocessor
 
 MAX_TRANSACTIONS = 75_000
@@ -64,8 +40,6 @@ def load_ordered_transactions(
         .limit(limit)
         .collect()
     )
-    if transactions.height <= WARMUP_TRANSACTIONS + 3:
-        raise ValueError("Increase MAX_TRANSACTIONS to leave warm-up and split targets")
 
     accounts = (
         pl.concat(
@@ -84,6 +58,7 @@ def load_ordered_transactions(
         .rename({"account_id": "source_id"})
         .join(accounts, left_on="target", right_on="account")
         .rename({"account_id": "target_id"})
+        .sort("edge_id")
     )
     feature_frame = encoded.select(
         pl.col("edge_id").cast(pl.Float64),
@@ -112,11 +87,23 @@ def enrich_in_batches(
 def require_both_classes(y: np.ndarray, name: str) -> None:
     """Fail clearly when a small chronological slice lacks a class."""
     if np.unique(y).size != 2:
-        raise ValueError(f"{name} split has one class; increase MAX_TRANSACTIONS")
+        raise ValueError(f"{name} split has one class; increase --limit")
 
 
 def build_test_metrics(sample_count: int) -> dict[str, torch.nn.Module]:
     """Instantiate the explicit threshold and investigation metrics to report."""
+    from amlgraphx.evaluation import (
+        F1,
+        AveragePrecision,
+        F1AtK,
+        LiftAtK,
+        Precision,
+        PrecisionAtK,
+        Recall,
+        RecallAtK,
+        RocAuc,
+    )
+
     top_0_1_percent = max(1, int(np.ceil(sample_count * 0.001)))
     top_1_percent = max(1, int(np.ceil(sample_count * 0.01)))
     return {
@@ -136,23 +123,93 @@ def build_test_metrics(sample_count: int) -> dict[str, torch.nn.Module]:
     }
 
 
-def main() -> None:
-    """Download temporary data, train a tabular baseline, and print test metrics."""
-    with TemporaryDirectory(prefix="amlgraphx-ibm-gfp-xgboost-") as temporary_root:
-        root = Path(temporary_root)
-        dataset = IBMAML(
-            "hi-small",
-            cache_dir=root / "hf-cache",
-            local_dir=root / "data",
-        )
-        print(f"Temporary dataset directory / 临时数据目录: {dataset.download()}")
-        raw_features, labels = load_ordered_transactions(dataset, MAX_TRANSACTIONS)
+def train_and_evaluate(
+    gfp: GraphFeaturePreprocessor, raw_features: np.ndarray, labels: np.ndarray
+) -> None:
+    """Fit XGBoost and score the chronological test partition."""
+    from amlgraphx.baselines import XGBoostBaseline
+
+    if raw_features.shape[0] <= WARMUP_TRANSACTIONS + 3:
+        raise ValueError("Increase --limit to leave warm-up and split targets")
+
+    prediction_features = raw_features[WARMUP_TRANSACTIONS:]
+    target_labels = labels[WARMUP_TRANSACTIONS:]
+    train_end = int(0.75 * prediction_features.shape[0])
+    gfp.fit(raw_features[:WARMUP_TRANSACTIONS])
+    enriched_train = enrich_in_batches(gfp, prediction_features[:train_end])
+    enriched_test = enrich_in_batches(gfp, prediction_features[train_end:])
+    if not np.isfinite(enriched_train).all() or not np.isfinite(enriched_test).all():
+        raise ValueError("GFP produced non-finite features")
+
+    # Account/edge IDs are graph identifiers, not tabular model features.
+    # GFP output retains the raw layout, so only amount and appended features remain.
+    X_train = enriched_train[:, 4:].astype(np.float32)
+    X_test = enriched_test[:, 4:].astype(np.float32)
+    y_train, y_test = target_labels[:train_end], target_labels[train_end:]
+    for name, y in (("train", y_train), ("test", y_test)):
+        require_both_classes(y, name)
+
+    scale_pos_weight = float(np.count_nonzero(y_train == 0) / np.count_nonzero(y_train))
+    model = XGBoostBaseline(
+        n_estimators=100,
+        max_depth=4,
+        learning_rate=0.1,
+        subsample=0.8,
+        colsample_bytree=0.8,
+        scale_pos_weight=scale_pos_weight,
+        tree_method="hist",
+        n_jobs=1,
+        random_state=RANDOM_SEED,
+    ).fit(X_train, y_train)
+
+    # Every class owns its state. ``update`` can be called for every model
+    # batch, then ``compute`` returns the complete chronological test result.
+    # ``0.5`` is predeclared here; production should select a threshold on
+    # validation data and freeze it before observing test labels.
+    risk_score = model.predict_proba(X_test)[:, 1]
+    metrics = build_test_metrics(y_test.size)
+    score_tensor = torch.from_numpy(risk_score.astype(np.float32))
+    target_tensor = torch.from_numpy(y_test)
+    for start in range(0, y_test.size, BATCH_SIZE):
+        for metric in metrics.values():
+            metric.update(
+                score_tensor[start : start + BATCH_SIZE],
+                target_tensor[start : start + BATCH_SIZE],
+            )
+    results = {name: metric.compute().item() for name, metric in metrics.items()}
+    print(
+        f"Rows / 交易数: raw={raw_features.shape[0]}, "
+        f"targets={X_train.shape[0] + X_test.shape[0]}"
+    )
+    print(
+        "GFP matrix / GFP 特征矩阵: "
+        f"train={enriched_train.shape}, test={enriched_test.shape}"
+    )
+    print("Test metrics / 测试指标:")
+    for name, value in results.items():
+        print(f"  {name}: {value}")
+
+
+def main(args: argparse.Namespace) -> None:
+    """Use one transaction encoding for all three GFP demonstrations."""
+    default_limits = {"features": 10_000, "communities": 500, "train": MAX_TRANSACTIONS}
+    limit = default_limits[args.mode] if args.limit is None else args.limit
+    cache = (
+        nullcontext(args.cache_dir)
+        if args.cache_dir
+        else TemporaryDirectory(prefix="amlgraphx-ibm-gfp-")
+    )
+    with cache as directory:
+        dataset = IBMAML("hi-small", cache_dir=Path(directory))
+        raw_features, labels = load_ordered_transactions(dataset, limit)
+        if raw_features.shape[0] == 0:
+            raise ValueError("The IBM sample has no usable transactions")
 
         gfp = GraphFeaturePreprocessor()
         one_day = 24 * 60 * 60
         gfp.set_params(
             {
-                "num_threads": 1,
+                "num_threads": 1 if args.mode == "train" else 4,
                 "time_window": one_day,
                 "vertex_stats_cols": [4],
                 "fan": False,
@@ -166,70 +223,31 @@ def main() -> None:
                 "lc-cycle_tw": one_day,
             }
         )
-        prediction_features = raw_features[WARMUP_TRANSACTIONS:]
-        target_labels = labels[WARMUP_TRANSACTIONS:]
-        train_end = int(0.75 * prediction_features.shape[0])
-        gfp.fit(raw_features[:WARMUP_TRANSACTIONS])
-        enriched_train = enrich_in_batches(gfp, prediction_features[:train_end])
-        enriched_test = enrich_in_batches(gfp, prediction_features[train_end:])
-        if (
-            not np.isfinite(enriched_train).all()
-            or not np.isfinite(enriched_test).all()
-        ):
-            raise ValueError("GFP produced non-finite features")
-
-        # Account/edge IDs are graph identifiers, not tabular model features.
-        # GFP output retains the raw layout, so only amount and appended features remain.
-        X_train = enriched_train[:, 4:].astype(np.float32)
-        X_test = enriched_test[:, 4:].astype(np.float32)
-        y_train, y_test = target_labels[:train_end], target_labels[train_end:]
-        for name, y in (("train", y_train), ("test", y_test)):
-            require_both_classes(y, name)
-
-        scale_pos_weight = float(
-            np.count_nonzero(y_train == 0) / np.count_nonzero(y_train)
-        )
-        model = XGBoostBaseline(
-            n_estimators=100,
-            max_depth=4,
-            learning_rate=0.1,
-            subsample=0.8,
-            colsample_bytree=0.8,
-            scale_pos_weight=scale_pos_weight,
-            tree_method="hist",
-            n_jobs=1,
-            random_state=RANDOM_SEED,
-        ).fit(X_train, y_train)
-
-        # Every class owns its state. ``update`` can be called for every model
-        # batch, then ``compute`` returns the complete chronological test result.
-        # ``0.5`` is predeclared here; production should select a threshold on
-        # validation data and freeze it before observing test labels.
-        risk_score = model.predict_proba(X_test)[:, 1]
-        metrics = build_test_metrics(y_test.size)
-        score_tensor = torch.from_numpy(risk_score.astype(np.float32))
-        target_tensor = torch.from_numpy(y_test)
-        for start in range(0, y_test.size, BATCH_SIZE):
-            for metric in metrics.values():
-                metric.update(
-                    score_tensor[start : start + BATCH_SIZE],
-                    target_tensor[start : start + BATCH_SIZE],
-                )
-        results = {name: metric.compute().item() for name, metric in metrics.items()}
-        print(
-            f"Rows / 交易数: raw={raw_features.shape[0]}, "
-            f"targets={X_train.shape[0] + X_test.shape[0]}"
-        )
-        print(
-            "GFP matrix / GFP 特征矩阵: "
-            f"train={enriched_train.shape}, test={enriched_test.shape}"
-        )
-        print("Test metrics / 测试指标:")
-        for name, value in results.items():
-            print(f"  {name}: {value}")
-
-    print(f"Temporary data deleted / 临时数据已删除: {not root.exists()}")
+        if args.mode == "train":
+            train_and_evaluate(gfp, raw_features, labels)
+        elif args.mode == "communities":
+            gfp.fit(raw_features)
+            leiden = gfp.community_membership(method="leiden", weighting="funding")
+            accounts, transactions = gfp.ppr_community_features()
+            print(f"Leiden communities: {len({label for _, label in leiden})}")
+            print(f"PPR account features: {accounts.shape}")
+            print(
+                transactions.select(
+                    "edge_id", "source_num_accounts", "target_num_accounts"
+                ).head()
+            )
+        else:
+            warmup = min(WARMUP_TRANSACTIONS, raw_features.shape[0] - 1)
+            gfp.fit(raw_features[:warmup])
+            enriched = enrich_in_batches(gfp, raw_features[warmup:])
+            print(f"Raw matrix: {raw_features.shape}, GFP matrix: {enriched.shape}")
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--mode", choices=("features", "communities", "train"), default="train"
+    )
+    parser.add_argument("--limit", type=int)
+    parser.add_argument("--cache-dir", type=Path, help="Reuse a local IBM AML cache.")
+    main(parser.parse_args())

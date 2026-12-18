@@ -1,18 +1,4 @@
-"""Inspect account-node static, snapshot, and event batching on IBM HI-Small.
-
-Run / 运行::
-
-    uv run python examples/ibm_account_batching.py
-
-The default input is a small deterministic temporal sample spread across six
-time bands of IBM HI-Small. The script prints the object type, tensor shapes,
-and short value previews at every batching boundary.
-
-For account snapshots, ``SnapshotDataLoader`` creates samples of the form
-``(G[t-k], ..., G[t-1]) -> G[t]``. A batch contains one PyG ``Batch`` per
-relative time position, so the temporal axis remains explicit instead of
-being flattened into one graph.
-"""
+"""Inspect account and transaction graph batches on IBM HI-Small."""
 
 from __future__ import annotations
 
@@ -33,59 +19,15 @@ from amlgraphx.data import (
 from amlgraphx.datasets import load_dataset
 from amlgraphx.graph import GraphFeatureSpec, prepare_pyg_graph
 
+if __package__:
+    from .ibm_data import temporal_sample
+else:
+    from ibm_data import temporal_sample
+
 DEFAULT_LIMIT = 12_000
 EDGE_DELTA = timedelta(hours=4)
 WINDOW_SIZE = timedelta(days=1)
 CONTEXT_SIZE = 5
-TEMPORAL_BANDS = 6
-
-
-def _load_temporally_spread_transactions(
-    *, cache_dir: Path | None, limit: int
-) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """Load bounded IBM transactions and account metadata."""
-    dataset = load_dataset("ibm-aml", variant="hi-small", cache_dir=cache_dir)
-    transactions = dataset.transactions()
-    accounts = dataset.accounts().collect()
-    if limit == 0:
-        return transactions.collect(), accounts
-    if limit < 0:
-        raise ValueError("limit must be non-negative")
-
-    bounds = (
-        transactions.select(
-            pl.col("timestamp").min().alias("minimum"),
-            pl.col("timestamp").max().alias("maximum"),
-        )
-        .collect()
-        .row(0)
-    )
-    minimum, maximum = bounds
-    if minimum is None or maximum is None:
-        raise ValueError("IBM HI-Small contains no timestamped transactions")
-
-    per_band = max(1, limit // TEMPORAL_BANDS)
-    span = maximum - minimum
-    pieces: list[pl.DataFrame] = []
-    for band in range(TEMPORAL_BANDS):
-        start = minimum + span * band / TEMPORAL_BANDS
-        end = (
-            minimum + span * (band + 1) / TEMPORAL_BANDS
-            if band + 1 < TEMPORAL_BANDS
-            else maximum + timedelta(microseconds=1)
-        )
-        piece = (
-            transactions.filter(
-                (pl.col("timestamp") >= start) & (pl.col("timestamp") < end)
-            )
-            .limit(per_band)
-            .collect()
-        )
-        if not piece.is_empty():
-            pieces.append(piece)
-    if not pieces:
-        raise ValueError("the selected IBM time bands contain no transactions")
-    return pl.concat(pieces, how="vertical_relaxed").sort("timestamp"), accounts
 
 
 def _preview(value: object) -> str:
@@ -113,7 +55,16 @@ def _describe_data(name: str, data: Data | TemporalData) -> None:
             f"type={type(data).__name__}, num_nodes={data.num_nodes}, "
             f"num_edges={data.num_edges}"
         )
-        fields = ("x", "edge_index", "edge_attr", "edge_time", "edge_y")
+        fields = (
+            "x",
+            "edge_index",
+            "edge_attr",
+            "edge_time",
+            "edge_y",
+            "node_time",
+            "node_y",
+            "target_node_mask",
+        )
     for field in fields:
         value = getattr(data, field, None)
         if value is not None:
@@ -141,16 +92,10 @@ def _describe_snapshot_batch(batch: object) -> None:
     print(f"target.edge_y: {_preview(target.edge_y)}")
 
 
-def main(*, cache_dir: Path | None = None, limit: int = DEFAULT_LIMIT) -> None:
+def describe_account_batches(
+    transactions: pl.DataFrame, accounts: pl.DataFrame
+) -> None:
     """Build and inspect all three account-node batching paths."""
-    transactions, accounts = _load_temporally_spread_transactions(
-        cache_dir=cache_dir,
-        limit=limit,
-    )
-    print("IBM HI-Small transaction input / 交易输入")
-    print(f"shape={transactions.shape}; account metadata shape={accounts.shape}")
-    print(transactions.select("transaction_id", "timestamp", "amount", "label").head(3))
-
     features = GraphFeatureSpec(
         node_columns=("Bank ID",),
         edge_columns=("amount",),
@@ -241,6 +186,65 @@ def main(*, cache_dir: Path | None = None, limit: int = DEFAULT_LIMIT) -> None:
         "TemporalDataLoader slices events, not the global account feature table: "
         "event endpoints index the full x matrix."
     )
+
+
+def describe_transaction_batches(transactions: pl.DataFrame) -> None:
+    """Build and inspect transaction-node static graph batches."""
+    data = prepare_pyg_graph(
+        transactions,
+        node_type="transaction",
+        temporal="static",
+        edge_delta=EDGE_DELTA,
+        features=GraphFeatureSpec(
+            node_columns=("amount",),
+            edge_columns=("time_delta",),
+            label_column="label",
+        ),
+    )
+    _describe_data("Full transaction graph / 完整交易图", data)
+
+    loader = static_graph_loader(
+        data,
+        window_size=WINDOW_SIZE,
+        lookback=EDGE_DELTA,
+        batch_size=2,
+        shuffle=False,
+    )
+    print(
+        "\nSliding-window dataset / 滑动窗口数据集: "
+        f"{len(loader.dataset)} non-empty target windows"
+    )
+    batch = next(iter(loader))
+    if int(batch.target_node_mask.sum()) == batch.num_nodes:
+        # The first window may have no earlier observations. Pick a later
+        # batch when available so the printed example visibly shows lookback
+        # context being excluded from the target mask.
+        batch = next(
+            (
+                candidate
+                for candidate in loader
+                if int(candidate.target_node_mask.sum()) < candidate.num_nodes
+            ),
+            batch,
+        )
+    _describe_data("Window batch / 窗口 PyG Batch", batch)
+    print(f"num_graphs={batch.num_graphs}")
+    print(f"batch assignment head={batch.batch[:10].tolist()}")
+    print(f"window_id={batch.window_id.tolist()}")
+    print(
+        "target_node_mask selects "
+        f"{int(batch.target_node_mask.sum())} of {batch.num_nodes} nodes; "
+        "the remaining nodes are lookback context."
+    )
+
+
+def main(*, cache_dir: Path | None = None, limit: int = DEFAULT_LIMIT) -> None:
+    """Load one IBM sample for the account and transaction demonstrations."""
+    dataset = load_dataset("ibm-aml", variant="hi-small", cache_dir=cache_dir)
+    transactions = temporal_sample(dataset.transactions(), limit)
+    print(transactions.select("transaction_id", "timestamp", "amount", "label").head(3))
+    describe_account_batches(transactions, dataset.accounts().collect())
+    describe_transaction_batches(transactions)
 
 
 def _parse_args() -> argparse.Namespace:

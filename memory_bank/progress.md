@@ -1,5 +1,10 @@
 # AMLGraphX 当前进度
 
+## IBM 示例整理
+
+- 保留五个 IBM HI-Small 入口：GFP / XGBoost、图批处理、静态交易实验、状态事件实验、事件邻居采样。原账户和交易批处理合并，JODIE 与 TGN 共用状态事件实验入口，社区和纯 GFP 提取并入 GFP 示例。
+- 时间分段采样统一由 `examples/ibm_data.py` 提供。以下历史记录保留当时的示例文件名。
+
 ## Rust GFP PPR 重叠社区
 
 - 新增 `ppr_community_membership` 和 `ppr_community_features`。从当前保留的交易构造账户快照，复用 IBM 有向账户对资金权重与 GFP 私有 Rayon 线程池。
@@ -505,7 +510,7 @@ patterns = dataset.patterns()
 
 ## GFP paper / SnapML compatibility review
 
-位置：`rust/tabular/`、`tests/test_tabular_graph_features.py`、
+位置：`rust/tabular/`、`tests/tabular/test_tabular_graph_features.py`、
 `examples/graph_feature_preprocessor_ibm_aml.py`
 
 - 通过 MarkItDown 审阅 GFP 论文、IBM Z AML 参考流水线，以及 venv 中 SnapML

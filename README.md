@@ -37,7 +37,7 @@ The retained GFP graph can be analyzed with Rust implementations of weighted LPA
 
 For overlapping communities, call `gfp.ppr_community_membership()` to return seed/member pairs or `gfp.ppr_community_features()` to return account and transaction DataFrames. Native Personalized PageRank runs independently for each seed in GFP's worker pool. It uses the two-hop neighborhood of the strongest 100 funding neighbors per account, damping 0.95, and a threshold of 1% of the highest non-seed score. Features describe internal account roles, transaction counts, degrees, amounts, turnover, and timestamps. The transaction table attaches summaries from each endpoint's own seeded community. Provide amounts in a common currency and select their numeric column with `weight_column`.
 
-Community features describe the entire currently retained graph, including the most recently inserted batch. Compute a snapshot before inserting future transactions when evaluating past-only predictions. Account IDs in the feature DataFrames are hexadecimal representations of the native floating-point IDs. See the [account community example](examples/account_communities.py) for batch construction and feature mapping.
+Community features describe the entire currently retained graph, including the most recently inserted batch. Compute a snapshot before inserting future transactions when evaluating past-only predictions. Account IDs in the feature DataFrames are hexadecimal representations of the native floating-point IDs. Run the [IBM GFP example](examples/ibm_hi_small_gfp_xgboost.py) with `--mode communities` to inspect the account and transaction features.
 
 ### Features for graph models
 
@@ -70,7 +70,20 @@ enriched = gfp.transform_causal(transactions)
 model_features = enriched[:, 3:]  # Drop the transaction ID and both account IDs.
 ```
 
-- [IBM HI-Small graph features and XGBoost example](examples/ibm_hi_small_gfp_xgboost.py)
+### IBM HI-Small examples
+
+| Example | What it shows |
+| --- | --- |
+| [GFP and XGBoost](examples/ibm_hi_small_gfp_xgboost.py) | Select `--mode features`, `communities`, or `train`. |
+| [Graph batching](examples/ibm_graph_batching.py) | Account and transaction graphs, snapshot batches, and event streams. |
+| [Static transaction experiment](examples/ibm_transaction_static_experiment.py) | Transaction-node classification with chronological targets. |
+| [Stateful event experiment](examples/ibm_event_stream_experiment.py) | Select `--model jodie` or `--model tgn` for the educational model variants. |
+| [Event neighbor sampling](examples/ibm_event_stream_neighbor_sampling.py) | Stateless scoring with causal event neighborhoods. |
+
+Run these examples from the repository root with `uv run python examples/<script>.py --help`.
+
+### Guides
+
 - [Build a PyG account graph from a transaction table](docs/getting_started/quickstart.md)
 - [Graph representations and temporal evaluation protocols](docs/concepts/index.md)
 - [Dataset adapters](docs/datasets/index.md)

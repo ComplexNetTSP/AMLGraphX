@@ -19,7 +19,6 @@ from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import polars as pl
 import torch
 from torch import nn
 from torch.utils.data import Dataset
@@ -27,10 +26,13 @@ from torch_geometric.loader import DataLoader
 
 from amlgraphx.data import StaticGraphWindowDataset
 from amlgraphx.datasets import load_dataset
-from amlgraphx.evaluation import Precision, Recall
-from amlgraphx.experiments import BinaryRiskTask, Experiment
 from amlgraphx.graph import GraphFeatureSpec, prepare_pyg_graph
 from amlgraphx.sampling import causal_static_node_loader
+
+if __package__:
+    from .ibm_data import temporal_sample
+else:
+    from ibm_data import temporal_sample
 
 
 class TransactionRiskMLP(nn.Module):
@@ -54,33 +56,8 @@ class TransactionRiskMLP(nn.Module):
 def load_transactions(cache_dir: Path, limit: int):
     """Download, lazily load, and materialize a bounded chronological sample."""
     dataset = load_dataset("ibm-aml", variant="hi-small", cache_dir=cache_dir)
-    transactions = dataset.transactions().sort("timestamp")
+    transactions = dataset.transactions()
     return temporal_sample(transactions, limit)
-
-
-def temporal_sample(transactions: pl.LazyFrame, limit: int) -> pl.DataFrame:
-    """Sample six time bands so every train/validation/test period is populated."""
-    minimum, maximum = (
-        transactions.select(
-            pl.col("timestamp").min().alias("minimum"),
-            pl.col("timestamp").max().alias("maximum"),
-        )
-        .collect()
-        .row(0)
-    )
-    per_band = max(1, limit // 6)
-    pieces: list[pl.DataFrame] = []
-    for index in range(6):
-        start = minimum + (maximum - minimum) * index / 6
-        end = minimum + (maximum - minimum) * (index + 1) / 6
-        pieces.append(
-            transactions.filter(
-                (pl.col("timestamp") >= start) & (pl.col("timestamp") < end)
-            )
-            .limit(per_band)
-            .collect()
-        )
-    return pl.concat(pieces, how="vertical_relaxed").sort("timestamp")
 
 
 def add_full_graph_masks(data: object) -> None:
@@ -144,6 +121,8 @@ class _SplitWindowDataset(Dataset):
 
 def make_loaders(data: object, mode: str, batch_size: int):
     """Choose full, windowed, or strictly causal sampled static graph inputs."""
+    from amlgraphx.experiments import BinaryRiskTask
+
     add_full_graph_masks(data)
     if mode == "full":
         loader = DataLoader([data], batch_size=1)
@@ -216,6 +195,9 @@ def make_loaders(data: object, mode: str, batch_size: int):
 
 def run(args: argparse.Namespace) -> None:
     """Build IBM inputs, run Experiment, and print frozen test-split metrics."""
+    from amlgraphx.evaluation import Precision, Recall
+    from amlgraphx.experiments import Experiment
+
     with TemporaryDirectory(prefix="amlgraphx-ibm-static-") as directory:
         transactions = load_transactions(Path(directory), args.limit)
         data = prepare_pyg_graph(

@@ -12,16 +12,18 @@ import argparse
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import polars as pl
 import torch
 from torch import Tensor, nn
 from torch_geometric.data import Data, TemporalData
 
 from amlgraphx.datasets import load_dataset
-from amlgraphx.evaluation import Precision, Recall
-from amlgraphx.experiments import BinaryRiskTask, Experiment
 from amlgraphx.graph import GraphFeatureSpec, prepare_pyg_graph
 from amlgraphx.sampling import causal_event_neighbor_loader
+
+if __package__:
+    from .ibm_data import temporal_sample
+else:
+    from ibm_data import temporal_sample
 
 
 class LocalHistoryRiskModel(nn.Module):
@@ -57,37 +59,13 @@ def _mean_history_message(batch: Data) -> Tensor:
 def load_events(cache_dir: Path, limit: int) -> TemporalData:
     """Load a bounded chronological IBM account event stream."""
     dataset = load_dataset("ibm-aml", variant="hi-small", cache_dir=cache_dir)
-    transactions = temporal_sample(dataset.transactions().sort("timestamp"), limit)
+    transactions = temporal_sample(dataset.transactions(), limit)
     return prepare_pyg_graph(
         transactions,
         node_type="account",
         temporal="event_stream",
         features=GraphFeatureSpec(edge_columns=("amount",), label_column="label"),
     )
-
-
-def temporal_sample(transactions: pl.LazyFrame, limit: int) -> pl.DataFrame:
-    """Keep six chronological bands so every split has representative events."""
-    minimum, maximum = (
-        transactions.select(
-            pl.col("timestamp").min().alias("minimum"),
-            pl.col("timestamp").max().alias("maximum"),
-        )
-        .collect()
-        .row(0)
-    )
-    pieces: list[pl.DataFrame] = []
-    for index in range(6):
-        start = minimum + (maximum - minimum) * index / 6
-        end = minimum + (maximum - minimum) * (index + 1) / 6
-        pieces.append(
-            transactions.filter(
-                (pl.col("timestamp") >= start) & (pl.col("timestamp") < end)
-            )
-            .limit(max(1, limit // 6))
-            .collect()
-        )
-    return pl.concat(pieces, how="vertical_relaxed").sort("timestamp")
 
 
 def add_chronological_masks(events: TemporalData) -> None:
@@ -124,6 +102,9 @@ def _event_interval_mask(count: int, start: int, end: int) -> Tensor:
 
 def run(args: argparse.Namespace) -> None:
     """Train and evaluate a stateless sampled-event model on frozen IBM targets."""
+    from amlgraphx.evaluation import Precision, Recall
+    from amlgraphx.experiments import BinaryRiskTask, Experiment
+
     with TemporaryDirectory(prefix="amlgraphx-ibm-event-neighbors-") as directory:
         events = load_events(Path(directory), args.limit)
         add_chronological_masks(events)

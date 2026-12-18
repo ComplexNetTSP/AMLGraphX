@@ -820,7 +820,7 @@ should demonstrate normal usage.
 Tests should remain in the test suite:
 
 ```text
-tests/test_dataset_loading.py
+tests/datasets/test_dataset_loading.py
 ```
 
 Avoid mixing example scripts and pytest-style test files unless there is a deliberate reason.
