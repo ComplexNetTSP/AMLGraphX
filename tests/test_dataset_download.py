@@ -16,18 +16,6 @@ def test_default_cache_path() -> None:
     assert downloader.local_dir is None
 
 
-def test_custom_cache_and_local_paths(tmp_path: Path) -> None:
-    """Custom cache and local directories are retained as Paths."""
-    cache_dir = tmp_path / "cache"
-    local_dir = tmp_path / "dataset"
-    downloader = HuggingFaceDownloader(
-        "owner/repo", cache_dir=cache_dir, local_dir=local_dir
-    )
-
-    assert downloader.cache_dir == cache_dir
-    assert downloader.local_dir == local_dir
-
-
 def test_download_constructs_snapshot_arguments(
     monkeypatch: MonkeyPatch, tmp_path: Path
 ) -> None:

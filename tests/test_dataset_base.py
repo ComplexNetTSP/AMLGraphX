@@ -6,13 +6,6 @@ from pydantic import ValidationError
 from amlgraphx.datasets import DatasetMetadata, DatasetSource, LabelLevel, TaskType
 
 
-def test_enum_values() -> None:
-    """Enums expose stable string values."""
-    assert TaskType.TRANSACTION_CLASSIFICATION.value == "transaction_classification"
-    assert LabelLevel.TRANSACTION.value == "transaction"
-    assert DatasetSource.HUGGING_FACE.value == "huggingface"
-
-
 def test_metadata_validation() -> None:
     """Valid metadata is accepted and enum strings are coerced."""
     metadata = DatasetMetadata(

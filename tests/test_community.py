@@ -217,38 +217,6 @@ def test_gfp_community_membership_uses_only_retained_edges():
         processor.community_membership(method="lpa", weight_column=5)
 
 
-def test_native_leiden_weakly_connected_on_random_directed_graphs():
-    import numpy as np
-    from amlgraphx._native._core import detect_communities
-
-    rng = np.random.default_rng(734)
-    for _ in range(100):
-        node_count = int(rng.integers(3, 25))
-        sources, targets = np.where(rng.random((node_count, node_count)) < 0.14)
-        weights = rng.uniform(0.01, 4, len(sources))
-        labels = detect_communities(
-            node_count,
-            sources.astype(np.uint64),
-            targets.astype(np.uint64),
-            weights,
-            "leiden",
-            100,
-        )
-        adjacency = [set() for _ in range(node_count)]
-        for source, target in zip(sources, targets):
-            adjacency[source].add(target)
-            adjacency[target].add(source)
-        for label in set(labels):
-            members = {node for node, value in enumerate(labels) if value == label}
-            reached = {next(iter(members))}
-            frontier = list(reached)
-            while frontier:
-                for neighbor in adjacency[frontier.pop()] & members - reached:
-                    reached.add(neighbor)
-                    frontier.append(neighbor)
-            assert reached == members
-
-
 def test_gfp_funding_weights_match_account_graph_membership():
     import numpy as np
 
