@@ -182,6 +182,59 @@ class GraphFeaturePreprocessor:
             method, weight_column, max_iterations, seed, weighting
         )
 
+    def ppr_community_membership(
+        self, *, weight_column: int = 4
+    ) -> list[tuple[float, float]]:
+        """Return seed/member ID pairs for overlapping communities in retained history.
+
+        Each seed belongs to its own community. Candidate accounts come from two
+        hops of the strongest 100 funding neighbors per account. The native
+        weighted walk uses damping 0.95 and a relative score threshold of 0.01.
+        The snapshot includes every retained transaction in the latest batch.
+        """
+        return self._native.ppr_community_membership(weight_column)
+
+    def ppr_community_features(self, *, weight_column: int = 4):
+        """Return Polars account and transaction tables for the retained PPR snapshot.
+
+        Account IDs use the same hexadecimal float strings as community_features.
+        Each account row summarizes its own seed's community. The transaction
+        table preserves insertion order and attaches the two endpoint summaries.
+        Timestamp statistics use the earliest retained timestamp as their origin.
+        """
+        import polars as pl
+
+        from amlgraphx.graph.community import _join_account_features
+
+        ids, names, values, rows = self._native.ppr_community_features(weight_column)
+        counts = [
+            name
+            for name in names
+            if name.startswith(("num_", "max_in_degree", "max_out_degree"))
+        ]
+        accounts = (
+            pl.DataFrame(values, schema=names, orient="row", nan_to_null=True)
+            .with_columns(pl.col(counts).cast(pl.UInt64))
+            .insert_column(
+                0, pl.Series("node_id", [node.hex() for node in ids], pl.String)
+            )
+        )
+
+        transactions = pl.DataFrame(
+            {
+                "edge_id": rows[:, 0],
+                "source": pl.Series(
+                    "source", [float(node).hex() for node in rows[:, 1]], pl.String
+                ),
+                "target": pl.Series(
+                    "target", [float(node).hex() for node in rows[:, 2]], pl.String
+                ),
+                "timestamp": rows[:, 3],
+                "amount": rows[:, 4],
+            }
+        )
+        return accounts, _join_account_features(transactions, accounts)
+
     def active_transactions(self) -> list[list[float]]:
         """Copy currently retained transaction rows in insertion order.
 

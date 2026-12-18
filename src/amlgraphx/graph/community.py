@@ -312,19 +312,25 @@ def attach_community_features(
     node_features = accounts.drop(
         [column for column in graph.nodes.columns if column != "node_id"]
     )
-    source = node_features.rename(
+    return accounts, _join_account_features(graph.edges, node_features)
+
+
+def _join_account_features(
+    edges: pl.DataFrame, account_features: pl.DataFrame
+) -> pl.DataFrame:
+    """Join one feature row per account onto each transaction endpoint."""
+    source = account_features.rename(
         {
             column: "source" if column == "node_id" else f"source_{column}"
-            for column in node_features.columns
+            for column in account_features.columns
         }
     )
-    target = node_features.rename(
+    target = account_features.rename(
         {
             column: "target" if column == "node_id" else f"target_{column}"
-            for column in node_features.columns
+            for column in account_features.columns
         }
     )
-    edges = graph.edges.join(
-        source, on="source", how="left", maintain_order="left"
-    ).join(target, on="target", how="left", maintain_order="left")
-    return accounts, edges
+    return edges.join(source, on="source", how="left", maintain_order="left").join(
+        target, on="target", how="left", maintain_order="left"
+    )

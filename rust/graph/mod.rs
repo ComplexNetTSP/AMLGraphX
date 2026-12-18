@@ -1,6 +1,7 @@
 //! Native graph-construction kernels.
 
 pub(crate) mod community;
+pub(crate) mod ppr;
 mod temporal_edges;
 
 use pyo3::prelude::*;

@@ -380,3 +380,64 @@ def test_gfp_community_features_handles_empty_state_and_rejects_bad_weights():
         with pytest.raises(ValueError, match="nonnegative"):
             processor.community_membership(method="leiden", weighting=weighting)
     assert processor.active_edge_count == 1
+
+
+def test_gfp_ppr_communities_and_features():
+    import numpy as np
+
+    from amlgraphx.tabular import GraphFeaturePreprocessor
+
+    # The two copies of 1 -> 2 count as transactions but form one account pair.
+    rows = np.array(
+        [[1, 7, 8, 0, 50], [2, 1, 2, 10, 10], [3, 1, 2, 11, 20], [4, 2, 3, 12, 30]],
+        dtype=float,
+    )
+    serial = GraphFeaturePreprocessor()
+    parallel = GraphFeaturePreprocessor()
+    for processor, threads in ((serial, 1), (parallel, 2)):
+        processor.set_params({"time_window": 10.0, "num_threads": threads})
+        processor.fit(rows[:3])
+        processor.partial_fit(rows[3:])
+
+    expected = [
+        (float(seed), float(member)) for seed in range(1, 4) for member in range(1, 4)
+    ]
+    assert (
+        serial.ppr_community_membership()
+        == parallel.ppr_community_membership()
+        == expected
+    )
+    accounts, transactions = serial.ppr_community_features()
+    for actual, other in zip(
+        (accounts, transactions), parallel.ppr_community_features()
+    ):
+        assert actual.equals(other)
+    assert transactions["edge_id"].to_list() == [2, 3, 4]
+    assert transactions["source_num_transactions"].to_list() == [3, 3, 3]
+    assert transactions["target_num_accounts"].to_list() == [3, 3, 3]
+    summary = accounts.row(0, named=True)
+    assert summary["num_passthrough"] == 1
+    assert summary["num_source_only"] == summary["num_target_only"] == 1
+    assert summary["max_in_degree"] == summary["max_out_degree"] == 1
+    assert summary["in_amount_mean"] == summary["out_weighted_amount_mean"] == 30
+    assert summary["turnover"] == 30
+    assert summary["time_span"] == 2
+    assert summary["time_std"] == 1
+    assert summary["time_weighted_mean"] == pytest.approx(4 / 3)
+    assert summary["time_weighted_median"] == pytest.approx(1.4)
+
+
+def test_gfp_ppr_empty_and_zero_weight_snapshot():
+    import numpy as np
+
+    from amlgraphx.tabular import GraphFeaturePreprocessor
+
+    processor = GraphFeaturePreprocessor()
+    accounts, transactions = processor.ppr_community_features()
+    assert processor.ppr_community_membership() == []
+    assert accounts.is_empty() and transactions.is_empty()
+    processor.fit(np.array([[1, 1, 2, 0, 0]], dtype=float))
+    assert processor.ppr_community_membership() == [(1.0, 1.0), (2.0, 2.0)]
+    accounts, transactions = processor.ppr_community_features()
+    assert accounts["num_transactions"].to_list() == [0, 0]
+    assert transactions["source_time_span"].to_list() == [None]

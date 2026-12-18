@@ -5,6 +5,62 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+pub(crate) struct FundingEdge {
+    pub(crate) source: usize,
+    pub(crate) target: usize,
+    pub(crate) amount: f64,
+    pub(crate) ratio: f64,
+    pub(crate) weight: f64,
+}
+
+/// Aggregate ordered pairs and calculate the IBM funding weights once.
+pub(crate) fn funding_edges(
+    node_count: usize,
+    rows: &[(usize, usize, f64)],
+) -> Result<Vec<FundingEdge>, String> {
+    let mut amounts = HashMap::<_, f64>::new();
+    for &(source, target, amount) in rows {
+        *amounts.entry((source, target)).or_default() += amount;
+    }
+    let mut pairs: Vec<_> = amounts.into_iter().collect();
+    pairs.sort_unstable_by_key(|(pair, _)| *pair);
+    let mut debit = vec![0.0; node_count];
+    let mut credit = vec![0.0; node_count];
+    for &((source, target), amount) in &pairs {
+        if !amount.is_finite() {
+            return Err("aggregated amounts must be finite".into());
+        }
+        debit[source] += amount;
+        credit[target] += amount;
+    }
+    if debit.iter().chain(&credit).any(|total| !total.is_finite()) {
+        return Err("aggregated amount totals overflowed".into());
+    }
+    let mut edges = Vec::with_capacity(pairs.len());
+    let mut max_ratio = 0.0_f64;
+    for ((source, target), amount) in pairs {
+        let ratio = if amount > 0.0 {
+            amount / debit[source] + amount / credit[target]
+        } else {
+            0.0
+        };
+        max_ratio = max_ratio.max(ratio);
+        edges.push(FundingEdge {
+            source,
+            target,
+            amount,
+            ratio,
+            weight: 0.0,
+        });
+    }
+    if max_ratio > 0.0 {
+        for edge in &mut edges {
+            edge.weight = edge.amount * (edge.ratio / max_ratio);
+        }
+    }
+    Ok(edges)
+}
+
 /// Shuffle indices reproducibly with SplitMix64 and Fisher-Yates.
 fn shuffle(values: &mut [usize], state: &mut u64) {
     for index in (1..values.len()).rev() {

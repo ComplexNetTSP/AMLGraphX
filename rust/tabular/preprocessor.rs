@@ -10,8 +10,15 @@ use pyo3::{
 };
 use rayon::{ThreadPool, ThreadPoolBuilder, prelude::*};
 
-use super::{config::Config, features::engineered_features, state::GraphState};
-use crate::graph::community::CommunityGraph;
+use super::{
+    config::Config,
+    features::engineered_features,
+    state::{Edge, GraphState},
+};
+use crate::graph::{
+    community::{CommunityGraph, funding_edges},
+    ppr::{FEATURE_NAMES, PprGraph},
+};
 
 /// Stateful native backend used by `amlgraphx.tabular.GraphFeaturePreprocessor`.
 ///
@@ -122,21 +129,113 @@ impl NativeGraphFeaturePreprocessor {
                 "method must be lpa, louvain or leiden",
             ));
         }
-        if weight_column < 4 {
-            return Err(PyValueError::new_err(
-                "weight_column must be an input feature column >= 4",
-            ));
-        }
         if max_iterations == 0 {
             return Err(PyValueError::new_err("max_iterations must be positive"));
         }
         if !matches!(weighting, "amount" | "funding") {
             return Err(PyValueError::new_err("weighting must be amount or funding"));
         }
+        let snapshot = self.community_snapshot(weight_column)?;
+        let ids = snapshot.ids;
+        let mut edges = snapshot.edges;
+        if weighting == "funding" {
+            let weighted = funding_edges(ids.len(), &edges).map_err(PyValueError::new_err)?;
+            if weighted.iter().any(|edge| edge.amount <= 0.0) {
+                return Err(PyValueError::new_err(
+                    "aggregated amounts must be finite and positive",
+                ));
+            }
+            edges = weighted
+                .into_iter()
+                .map(|edge| (edge.source, edge.target, edge.weight))
+                .collect();
+        }
+        let graph = CommunityGraph::new(ids.len(), &edges).map_err(PyValueError::new_err)?;
+        let labels = py.allow_threads(|| match method {
+            "lpa" => graph.label_propagation(max_iterations),
+            "leiden" => graph.leiden(seed),
+            _ => graph.louvain(),
+        });
+        Ok(ids.into_iter().zip(labels).collect())
+    }
+
+    fn ppr_community_membership(
+        &self,
+        py: Python<'_>,
+        weight_column: usize,
+    ) -> PyResult<Vec<(f64, f64)>> {
+        let snapshot = self.community_snapshot(weight_column)?;
+        let graph = py
+            .allow_threads(|| snapshot.ppr_graph())
+            .map_err(PyValueError::new_err)?;
+        let communities = self.ppr_by_seed(py, &graph, |members| members)?;
+        Ok(communities
+            .into_iter()
+            .enumerate()
+            .flat_map(|(seed, members)| {
+                let ids = &snapshot.ids;
+                members
+                    .into_iter()
+                    .map(move |member| (ids[seed], ids[member]))
+            })
+            .collect())
+    }
+
+    fn ppr_community_features<'py>(
+        &self,
+        py: Python<'py>,
+        weight_column: usize,
+    ) -> PyResult<PprFeatures<'py>> {
+        let snapshot = self.community_snapshot(weight_column)?;
+        let graph = py
+            .allow_threads(|| snapshot.ppr_graph())
+            .map_err(PyValueError::new_err)?;
+        let features = self.ppr_by_seed(py, &graph, |members| {
+            graph
+                .features(&members)
+                .into_iter()
+                .map(|value| value.unwrap_or(f64::NAN))
+                .collect()
+        })?;
+        let features = to_numpy(py, features, FEATURE_NAMES.len())?;
+        let transactions = snapshot.rows.iter().map(|edge| {
+            [
+                edge.values[0],
+                edge.values[1],
+                edge.values[2],
+                edge.timestamp,
+                edge.values[weight_column],
+            ]
+        });
+        let matrix =
+            Array2::from_shape_vec((snapshot.rows.len(), 5), transactions.flatten().collect())
+                .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+        Ok((
+            snapshot.ids,
+            FEATURE_NAMES.to_vec(),
+            features,
+            PyArray2::from_owned_array(py, matrix),
+        ))
+    }
+
+    /// Return the newest retained event time for strict causal validation.
+    fn latest_timestamp(&self) -> Option<f64> {
+        self.state.latest_timestamp()
+    }
+}
+
+impl NativeGraphFeaturePreprocessor {
+    fn community_snapshot(&self, weight_column: usize) -> PyResult<CommunitySnapshot<'_>> {
+        if weight_column < 4 {
+            return Err(PyValueError::new_err(
+                "weight_column must be an input feature column >= 4",
+            ));
+        }
+        let rows = self.state.active_edges();
         let mut ids = Vec::new();
         let mut index = HashMap::new();
-        let mut edges = Vec::new();
-        for edge in self.state.active_edges() {
+        let mut edges = Vec::with_capacity(rows.len());
+        for edge in &rows {
             let weight = *edge.values.get(weight_column).ok_or_else(|| {
                 PyValueError::new_err("weight_column is missing from a retained transaction")
             })?;
@@ -155,60 +254,28 @@ impl NativeGraphFeaturePreprocessor {
             });
             edges.push((source, target, weight));
         }
-        if weighting == "funding" && !edges.is_empty() {
-            let mut aggregated = HashMap::<(usize, usize), f64>::new();
-            for &(source, target, amount) in &edges {
-                *aggregated.entry((source, target)).or_default() += amount;
-            }
-            let mut source_totals = vec![0.0; ids.len()];
-            let mut target_totals = vec![0.0; ids.len()];
-            let mut pairs: Vec<_> = aggregated.into_iter().collect();
-            pairs.sort_unstable_by_key(|(pair, _)| *pair);
-            for &((source, target), amount) in &pairs {
-                if !amount.is_finite() || amount <= 0.0 {
-                    return Err(PyValueError::new_err(
-                        "aggregated amounts must be finite and positive",
-                    ));
-                }
-                source_totals[source] += amount;
-                target_totals[target] += amount;
-            }
-            if source_totals
-                .iter()
-                .chain(&target_totals)
-                .any(|value| !value.is_finite())
-            {
-                return Err(PyValueError::new_err("aggregated amount totals overflowed"));
-            }
-            let mut max_ratio: f64 = 0.0;
-            for &((source, target), amount) in &pairs {
-                let ratio = amount / source_totals[source] + amount / target_totals[target];
-                max_ratio = max_ratio.max(ratio);
-            }
-            edges = pairs
-                .into_iter()
-                .map(|((source, target), amount)| {
-                    let ratio = amount / source_totals[source] + amount / target_totals[target];
-                    (source, target, amount * (ratio / max_ratio))
-                })
-                .collect();
-        }
-        let graph = CommunityGraph::new(ids.len(), &edges).map_err(PyValueError::new_err)?;
-        let labels = py.allow_threads(|| match method {
-            "lpa" => graph.label_propagation(max_iterations),
-            "leiden" => graph.leiden(seed),
-            _ => graph.louvain(),
-        });
-        Ok(ids.into_iter().zip(labels).collect())
+        Ok(CommunitySnapshot { ids, rows, edges })
     }
 
-    /// Return the newest retained event time for strict causal validation.
-    fn latest_timestamp(&self) -> Option<f64> {
-        self.state.latest_timestamp()
+    fn ppr_by_seed<T: Send>(
+        &self,
+        py: Python<'_>,
+        graph: &PprGraph,
+        output: impl Fn(Vec<usize>) -> T + Sync,
+    ) -> PyResult<Vec<T>> {
+        let pool = &self.pool;
+        let seeds = 0..graph.node_count();
+        let compute = |seed| graph.members(seed).map(&output);
+        py.allow_threads(|| {
+            if seeds.len() <= 1 || pool.current_num_threads() == 1 {
+                seeds.map(compute).collect::<Result<Vec<_>, _>>()
+            } else {
+                pool.install(|| seeds.into_par_iter().map(compute).collect())
+            }
+        })
+        .map_err(PyRuntimeError::new_err)
     }
-}
 
-impl NativeGraphFeaturePreprocessor {
     fn parallel_transform(
         &self,
         rows: &[Vec<f64>],
@@ -236,6 +303,33 @@ impl NativeGraphFeaturePreprocessor {
             }
         }));
         computation.map_err(|_| "native graph feature worker panicked".to_owned())?
+    }
+}
+
+type PprFeatures<'py> = (
+    Vec<f64>,
+    Vec<&'static str>,
+    Bound<'py, PyArray2<f64>>,
+    Bound<'py, PyArray2<f64>>,
+);
+
+struct CommunitySnapshot<'a> {
+    ids: Vec<f64>,
+    rows: Vec<&'a Edge>,
+    edges: Vec<(usize, usize, f64)>,
+}
+
+impl CommunitySnapshot<'_> {
+    fn ppr_graph(&self) -> Result<PprGraph, String> {
+        let weighted = funding_edges(self.ids.len(), &self.edges)?;
+        PprGraph::new(
+            self.ids.len(),
+            weighted,
+            self.edges
+                .iter()
+                .zip(&self.rows)
+                .map(|(&(source, target, amount), edge)| (source, target, edge.timestamp, amount)),
+        )
     }
 }
 
